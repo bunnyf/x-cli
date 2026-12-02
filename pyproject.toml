@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "x-cli-tools"
+version = "0.1.0"
+description = "用自己登录的浏览器管理 X 账号的一组命令行工具：x-ls / x-post / x-snap / x-prune / x-who / x-trend / x-dub"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = ["playwright>=1.40"]
+
+[project.optional-dependencies]
+dub = ["edge-tts>=6.1", "numpy", "pillow>=10"]
+
+[project.scripts]
+x-login = "xcli.login:main"
+x-ls = "xcli.ls:main"
+x-post = "xcli.post:main"
+x-snap = "xcli.snap:main"
+x-prune = "xcli.prune:main"
+x-who = "xcli.who:main"
+x-trend = "xcli.trend:main"
+x-dub = "xcli.dub:main"
+
+[tool.setuptools]
+packages = ["xcli"]

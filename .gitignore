@@ -1,0 +1,16 @@
+# 登录状态和个人数据，绝对不要提交
+.x-profile/
+*.json
+*.jsonl
+drafts/
+logs/
+reports/
+*.mp4
+*.mp3
+*.wav
+*.srt
+*.dub_*/
+__pycache__/
+*.egg-info/
+.env
+.run.lock
