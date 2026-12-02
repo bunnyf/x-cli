@@ -6,11 +6,13 @@
   x-post "看法" --quote <帖子链接>        引用
   x-post --thread thread.md              发一串：主帖 + 自回复，段落之间用一行 --- 分隔
   x-post --draft 12011245 2 3            发 drafts/12011245.json 里的第 2、3 条
+  x-post --delete <链接> [<链接>...]       删自己的帖子/评论（会先问确认；脚本里用 --yes）
   加 --dry-run 只打印不发。
 """
 import argparse
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -101,6 +103,80 @@ def thread(page, me, parts, media=None):
     return urls
 
 
+def delete(page, me, url):
+    """删自己的一条帖子/评论。先核对作者是自己，删完重新打开确认。返回 "ok" 或原因。"""
+    sid = core.status_id(url)
+    if not sid:
+        return "不是帖子链接"
+    url = f"https://x.com/{me}/status/{sid}"
+    page.goto(url, wait_until="domcontentloaded")
+    try:
+        page.wait_for_selector('article[data-testid="tweet"]', timeout=20000)
+    except Exception:
+        return "打不开（可能已经删了）"
+    page.wait_for_timeout(1500)
+    art = page.locator('article[data-testid="tweet"]').filter(
+        has=page.locator(f'a[href*="/status/{sid}"] time')).first
+    if not art.count():
+        return "页面上找不到这条"
+    href = art.locator('[data-testid="User-Name"] a').first.get_attribute("href") or ""
+    if href.strip("/").lower() != me.lower():
+        return f"不是自己的（作者 {href}）"
+    art.locator('[data-testid="caret"]').first.click()
+    page.locator('[role="menuitem"]').filter(has_text=re.compile(r"^(删除|Delete)$")).first.click(timeout=8000)
+    page.click('[data-testid="confirmationSheetConfirm"]', timeout=8000)
+    page.wait_for_timeout(2500)
+    page.goto(url, wait_until="domcontentloaded")
+    page.wait_for_timeout(4000)
+    if page.locator(f'article a[href*="/status/{sid}"] time').count():
+        return "点了删除，但帖子还在"
+    return "ok"
+
+
+def forget(url):
+    """删掉之后：从 posts_stats.json 去掉，草稿里标 deleted_at，记一行 deleted.jsonl"""
+    sid, now = core.status_id(url), datetime.now().isoformat(timespec="seconds")
+    db = core.jload("posts_stats.json", None)
+    rec = db.pop(sid, None) if db else None
+    if rec is not None:
+        core.jsave("posts_stats.json", db)
+    d = core.path("drafts")
+    for f in (sorted(d.glob("*.json")) if d.exists() else []):
+        try:
+            data = json.loads(f.read_text())
+        except Exception:
+            continue
+        hit = [it for it in data.get("items", []) if core.status_id(it.get("post_url") or "") == sid]
+        for it in hit:
+            it["deleted_at"] = now
+        if hit:
+            f.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    with core.path("deleted.jsonl").open("a") as f:
+        f.write(json.dumps({"at": now, "url": url, "text": (rec or {}).get("text", "")}, ensure_ascii=False) + "\n")
+
+
+def cmd_delete(urls, yes, dry_run):
+    db = core.jload("posts_stats.json", {})
+    for u in urls:
+        r = db.get(core.status_id(u) or "")
+        print(f"{u}\n    {core.cut(r['text'], 70) if r else '（本地没有这条的数据）'}")
+    if dry_run:
+        return
+    if not yes:
+        if not sys.stdin.isatty():
+            core.die("删除不能撤销：确认后加 --yes 再跑")
+        if input(f"删除这 {len(urls)} 条，不能撤销。确认？[y/N] ").strip().lower() != "y":
+            return
+    with core.browser() as (page, me):
+        for i, u in enumerate(urls):
+            r = delete(page, me, u)
+            if r == "ok":
+                forget(u)
+            print(f"{'已删' if r == 'ok' else '没删'} {u}" + ("" if r == "ok" else f"：{r}"))
+            if i < len(urls) - 1:
+                core.nap(5, 12)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="x-post", description="发帖/回复/引用/发串/发草稿",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -110,9 +186,14 @@ def main(argv=None):
     g.add_argument("--quote", metavar="URL")
     g.add_argument("--thread", metavar="FILE")
     g.add_argument("--draft", nargs="+", metavar=("RUN", "N"))
+    g.add_argument("--delete", nargs="+", metavar="URL", help="删自己的帖子/评论，不能撤销")
+    ap.add_argument("--yes", action="store_true", help="--delete 时不再问确认")
     ap.add_argument("--media")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+
+    if a.delete:
+        return cmd_delete(a.delete, a.yes, a.dry_run)
 
     if a.thread:
         parts = [p.strip() for p in re.split(r"^\s*---\s*$", Path(a.thread).read_text(), flags=re.M) if p.strip()]

@@ -30,11 +30,16 @@ def merge(db, tweets, now, reply_urls, parents, days):
         rec = db.get(k)
         if rec is None:
             n_new += 1
-            rec = db[k] = {"url": t["url"], "time": t["time"], "text": t["text"][:280],
-                           "type": "reply" if t["url"] in reply_urls else "post", "snaps": []}
+            typ = "reply" if t["url"] in reply_urls else "post"
+            # cat/draft/why/target：和自建的统计脚本共用同一个 posts_stats.json 时字段齐全（别的程序可以再补来源）
+            rec = db[k] = {"url": t["url"], "time": t["time"], "text": t["text"][:280], "type": typ,
+                           "cat": f"user:{typ}", "draft": None, "why": "", "target": None, "snaps": []}
             p = parents.get(t["url"])
             if p:
                 rec.update(parent=p["url"], parent_handle=p["handle"], parent_views=p["views"])
+        else:   # 老版本 x-snap 建的记录补齐字段
+            for key, v in (("cat", f"user:{rec.get('type', 'post')}"), ("draft", None), ("why", ""), ("target", None)):
+                rec.setdefault(key, v)
         snap = {"at": now.astimezone().isoformat(timespec="minutes"), "age_h": age,
                 **{x: t[x] for x in ("views", "likes", "reposts", "replies")}}
         if rec["snaps"] and age - rec["snaps"][-1]["age_h"] < MIN_GAP_H:

@@ -6,6 +6,7 @@
   x-ls posts [--today|--since 24] [--type reply] [--grep 关键词] [--sort views]
   x-ls drafts [--hours 12] [--all]    待发的评论草稿
   x-ls search "关键词" [--top] [--min-likes 100]   （开浏览器）
+  x-ls thread <帖子链接> [--scrolls 3]  一条帖子和底下的回复：谁回了、各自的数据（开浏览器）
 通用：-n 条数（默认 15，0=全部）  -l 多显示几列  --json 输出 JSON
 """
 import argparse
@@ -213,6 +214,26 @@ def cmd_search(a):
                ["<", ">", ">", ">", "<", "<"])
 
 
+def cmd_thread(a):
+    sid = core.status_id(a.url)
+    if not sid:
+        core.die("不是帖子链接")
+    with core.browser() as (page, me):
+        ts = core.scrape(page, a.url.split("?")[0], scrolls=a.scrolls)
+    ts = [t for t in ts if t["time"]]          # 去掉广告等没时间的
+    if a.json:
+        print(json.dumps(limit(ts, a.n), ensure_ascii=False, indent=1))
+        return
+    me = (me or "").lower()
+    others = [t for t in ts if t["handle"].lower() != me]
+    print(f"共 {len(ts)} 条，其中别人 {len(others)} 条（{len({t['handle'] for t in others})} 人）")
+    core.table([(("▶" if core.status_id(t["url"]) == sid else "") + "@" + t["handle"], local(t["time"]),
+                  t["views"], t["likes"], t["replies"], t["reposts"], cut(t["text"].replace("\n", " "), 40))
+                 + ((t["url"],) if a.long else ()) for t in limit(ts, a.n)],
+               ["作者", "时间", "浏览", "赞", "回复", "转", "正文"] + (["链接"] if a.long else []),
+               ["<", "<", ">", ">", ">", ">", "<", "<"])
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="x-ls", description="只读查看 X 账号数据（默认读本地缓存）",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -257,6 +278,11 @@ def main(argv=None):
     p.add_argument("--min-likes", type=int)
     p.add_argument("--scrolls", type=int, default=2)
     p.set_defaults(fn=cmd_search)
+
+    p = sub.add_parser("thread", parents=[common], help="一条帖子底下的回复（开浏览器）")
+    p.add_argument("url")
+    p.add_argument("--scrolls", type=int, default=3)
+    p.set_defaults(fn=cmd_thread)
 
     a = ap.parse_args(argv)
     a.fn(a)
