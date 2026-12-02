@@ -36,15 +36,20 @@ def per_day(accs):
     return days
 
 
-def followback(grow, followers):
-    """主动关注的回关率，按关注日期"""
-    fset = {h.lower() for h in followers}
-    by = OrderedDict()
+def followback(grow, followers, snap_t, min_h=24):
+    """主动关注的回关率，按关注日期。只算抓粉丝名单时已经关注满 min_h 小时的人：
+    刚关注的人还没来得及回关，名单里也不会有，算进去会把回关率拉低。
+    返回 ({日期: (人数, 已回关)}, 没计入的人数)"""
+    fset = {(h["handle"] if isinstance(h, dict) else h).lower() for h in followers}
+    by, young = OrderedDict(), 0
     for h, g in sorted(grow.items(), key=lambda kv: kv[1]["followed_at"]):
+        if (snap_t - datetime.fromisoformat(g["followed_at"])).total_seconds() < min_h * 3600:
+            young += 1
+            continue
         d = g["followed_at"][:10]
         n, k = by.get(d, (0, 0))
         by[d] = (n + 1, k + (h.lower() in fset))
-    return by
+    return by, young
 
 
 def cmd_stats(a):
@@ -70,9 +75,11 @@ def cmd_stats(a):
         print(msg)
     grow, fol = jload("grow_log.json", {}), jload("followers_snapshot.json", [])
     if grow and fol:
-        fb = followback(grow, fol)
+        snap_t = datetime.fromtimestamp(core.path("followers_snapshot.json").stat().st_mtime)
+        fb, young = followback(grow, fol, snap_t)
         n, k = sum(v[0] for v in fb.values()), sum(v[1] for v in fb.values())
-        print(f"主动关注回关率 {k}/{n} = {k / max(n, 1):.0%}（粉丝名单越新越准）")
+        print(f"主动关注回关率 {k}/{n} = {k / max(n, 1):.0%}（只算关注满 24 小时的；粉丝名单 {snap_t:%m-%d %H:%M}"
+              + (f"，另有 {young} 人关注不满 24 小时没计入" if young else "") + "）")
     if a.long:
         print()
         rows, prevf = [], None
