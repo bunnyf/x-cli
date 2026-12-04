@@ -135,7 +135,7 @@ TWEETS_JS = r"""
     text: art.querySelector('[data-testid="tweetText"]')?.innerText || '',
     stats: art.querySelector('[role="group"]')?.getAttribute('aria-label') || '',
     pinned: /置顶|Pinned/.test(ctx), repost: /转帖|reposted/i.test(ctx),
-    noted: /读者添加了背景信息|Readers added context/i.test(art.innerText),
+    noted: /读者添加了.{0,20}背景信息|背景信息由使用 X 的人撰写|Readers added context|added context they thought people might want to know/i.test(art.innerText),
   };
 }).filter(t => t.url && t.handle)
 """
