@@ -26,7 +26,8 @@ def local(iso, fmt="%m-%d %H:%M"):
 
 def accounts():
     p = core.path("account_log.jsonl")
-    return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
+    return [r for r in rows if r.get("followers") is not None and r.get("following") is not None]   # 跳过没读到数的记录
 
 
 def per_day(accs):

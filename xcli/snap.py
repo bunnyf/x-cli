@@ -73,8 +73,11 @@ def main(argv=None):
                   if t["url"] in parents or (t["url"] not in post_urls and (t.get("time") or "") >= oldest)}
     n_new = merge(db, posts + mine, now, reply_urls, parents, a.days)
     core.jsave("posts_stats.json", db)
-    with core.path("account_log.jsonl").open("a") as f:
-        f.write(json.dumps(acc, ensure_ascii=False) + "\n")
+    if acc.get("followers") is not None:   # 主页没加载出来（X 偶尔限流）时不记空行，免得后面的统计读到没有粉丝数的记录
+        with core.path("account_log.jsonl").open("a") as f:
+            f.write(json.dumps(acc, ensure_ascii=False) + "\n")
+    else:
+        print("警告：这次没读到粉丝数（主页没加载出来），没有写 account_log")
     print(f"帖子/评论 {len(posts) + len(mine)} 条（新 {n_new}）  粉丝 {acc.get('followers')}  关注 {acc.get('following')}")
 
 
