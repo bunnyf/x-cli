@@ -16,46 +16,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from . import core
+from . import core, dom
 
 
-def first_article(page, url):
-    page.goto(url, wait_until="domcontentloaded")
-    page.wait_for_selector('article[data-testid="tweet"]', timeout=20000)
-    page.wait_for_timeout(1500)
-    return page.locator('article[data-testid="tweet"]').first
-
-
-def type_and_send(page, text, media=None):
-    page.wait_for_timeout(1500)
-    # 有弹窗时只在弹窗里找；详情页底部还有一个被遮罩挡住的回复框
-    scope = page.locator('[role="dialog"]').last if page.locator('[role="dialog"]').count() else page
-    box = scope.locator('[data-testid="tweetTextarea_0"]').first
-    box.wait_for(timeout=10000)
-    box.click()
-    page.keyboard.insert_text(text)
-    page.wait_for_timeout(800)
-    if media:
-        scope.locator('input[data-testid="fileInput"]').first.set_input_files(media)
-        btn = scope.locator('[data-testid="tweetButton"]').first
-        name = Path(media).name
-        for _ in range(240):   # 不能看 progressbar：字数圈也是 progressbar
-            page.wait_for_timeout(5000)
-            body = scope.inner_text() if scope is not page else page.inner_text("body")
-            ready = re.search(re.escape(name) + r"\s*[:：]\s*(就绪|Ready|Uploaded)", body) or not re.search(r"\.(mp4|mov)$", name, re.I)
-            busy = re.search(r"上传中|正在上传|处理中|Uploading|Processing", body)
-            if btn.is_enabled() and ready and not busy:
-                break
-        else:
-            raise TimeoutError("媒体上传 20 分钟没完成")
-        page.wait_for_timeout(3000)
-    page.keyboard.type(" ")   # 末尾是 #话题 / @人 时收起联想列表（X 会去掉末尾空格）
-    page.wait_for_timeout(800)
-    try:
-        scope.locator('[data-testid="tweetButton"]').first.click(timeout=10000)
-    except Exception:
-        page.keyboard.press("Meta+Enter")
-    page.wait_for_selector('[data-testid="toast"]', timeout=15000)
+# 12-13：X 换了新界面，页面结构和发帖按钮统一在 dom.py
+first_article, type_and_send = dom.first_article, dom.type_and_send
 
 
 def find_own(page, me, text, replies=False):
@@ -71,19 +36,16 @@ def find_own(page, me, text, replies=False):
 
 def send(page, me, kind, text, url=None, media=None):
     if kind == "reply":
-        first_article(page, url).locator('[data-testid="reply"]').click()
+        dom.open_reply(page, first_article(page, url))
         type_and_send(page, text, media)
     elif kind == "quote":
-        first_article(page, url).locator('[data-testid="retweet"]').click()
-        page.locator('[role="menuitem"]').filter(has_text=re.compile("引用|Quote")).first.click()
+        dom.open_quote(page, url)
         type_and_send(page, text, media)
     elif kind == "repost":
-        first_article(page, url).locator('[data-testid="retweet"]').click()
-        page.click('[data-testid="retweetConfirm"]')
-        page.wait_for_selector('[data-testid="toast"]', timeout=15000)
+        dom.repost(page, url)
         return url
     else:
-        page.goto("https://x.com/compose/post", wait_until="domcontentloaded")
+        dom.open_compose(page)
         type_and_send(page, text, media)
     page.wait_for_timeout(6000)
     return find_own(page, me, text, replies=(kind == "reply"))
@@ -105,32 +67,7 @@ def thread(page, me, parts, media=None):
 
 def delete(page, me, url):
     """删自己的一条帖子/评论。先核对作者是自己，删完重新打开确认。返回 "ok" 或原因。"""
-    sid = core.status_id(url)
-    if not sid:
-        return "不是帖子链接"
-    url = f"https://x.com/{me}/status/{sid}"
-    page.goto(url, wait_until="domcontentloaded")
-    try:
-        page.wait_for_selector('article[data-testid="tweet"]', timeout=20000)
-    except Exception:
-        return "打不开（可能已经删了）"
-    page.wait_for_timeout(1500)
-    art = page.locator('article[data-testid="tweet"]').filter(
-        has=page.locator(f'a[href*="/status/{sid}"] time')).first
-    if not art.count():
-        return "页面上找不到这条"
-    href = art.locator('[data-testid="User-Name"] a').first.get_attribute("href") or ""
-    if href.strip("/").lower() != me.lower():
-        return f"不是自己的（作者 {href}）"
-    art.locator('[data-testid="caret"]').first.click()
-    page.locator('[role="menuitem"]').filter(has_text=re.compile(r"^(删除|Delete)$")).first.click(timeout=8000)
-    page.click('[data-testid="confirmationSheetConfirm"]', timeout=8000)
-    page.wait_for_timeout(2500)
-    page.goto(url, wait_until="domcontentloaded")
-    page.wait_for_timeout(4000)
-    if page.locator(f'article a[href*="/status/{sid}"] time').count():
-        return "点了删除，但帖子还在"
-    return "ok"
+    return dom.delete_own(page, me, url)
 
 
 def forget(url):

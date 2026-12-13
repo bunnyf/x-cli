@@ -27,27 +27,9 @@ def candidates(page, me, a, done):
 
 
 def delete_one(page, me, url):
-    sid = core.status_id(url)
-    page.goto(url, wait_until="domcontentloaded")
-    try:
-        page.wait_for_selector('article[data-testid="tweet"]', timeout=15000)
-    except Exception:
-        return "打不开（可能已删）"
-    page.wait_for_timeout(1500)
-    art = page.locator('article[data-testid="tweet"]').filter(has=page.locator(f'a[href*="/status/{sid}"] time')).first
-    if not art.count():
-        return "找不到这条"
-    if f"@{me}".lower() not in art.inner_text().lower():
-        return "不是自己的"
-    for tid in ("like", "reply"):
-        n = art.locator(f'[data-testid="{tid}"]').first.inner_text().strip()
-        if n and n != "0":
-            return f"{tid} 有 {n}，保留"
-    art.locator('[data-testid="caret"]').first.click()
-    page.locator('[role="menuitem"]').filter(has_text=re.compile("^删除$|^Delete$")).first.click(timeout=8000)
-    page.click('[data-testid="confirmationSheetConfirm"]', timeout=8000)
-    page.wait_for_timeout(2000)
-    return "ok"
+    """有赞或回复的保留（12-13 新界面，用 dom.delete_own）"""
+    from . import dom
+    return dom.delete_own(page, me, url, keep_engaged=True)
 
 
 def main(argv=None):

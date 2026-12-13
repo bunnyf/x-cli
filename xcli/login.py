@@ -19,11 +19,11 @@ def main(argv=None):
                 sys.exit("窗口被关掉了，没登录成功")
             for pg in ctx.pages:
                 try:
-                    el = pg.query_selector('a[data-testid="AppTabBar_Profile_Link"]')
+                    h = core.handle_on(pg)
                 except Exception:
                     continue
-                if el:
-                    print("登录成功：@" + el.get_attribute("href").strip("/"))
+                if h:
+                    print("登录成功：@" + h)
                     time.sleep(3)
                     ctx.close()
                     return

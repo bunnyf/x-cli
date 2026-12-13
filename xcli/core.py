@@ -111,61 +111,52 @@ def browser(need_login=True):
             ctx.close()
 
 
-def my_handle(page):
-    page.goto("https://x.com/home", wait_until="domcontentloaded")
+# 12-13：X 改了侧栏，AppTabBar_Profile_Link 有时找不到。几种办法依次试：旧链接 → 侧栏「个人资料/Profile」→ 左下角账号按钮里的 @handle
+HANDLE_JS = """() => {
+  const a = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]')
+         || document.querySelector('nav a[aria-label="个人资料"], nav a[aria-label="Profile"]');
+  if (a && a.getAttribute('href')) return a.getAttribute('href').replace(/^\\/+|\\/+$/g, '');
+  const b = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+  const m = b && b.innerText.match(/@([A-Za-z0-9_]{1,15})/);
+  return m ? m[1] : null;
+}"""
+
+
+def handle_on(page):
     try:
-        page.wait_for_selector('a[data-testid="AppTabBar_Profile_Link"]', timeout=20000)
+        return page.evaluate(HANDLE_JS)
     except Exception:
         return None
-    return page.get_attribute('a[data-testid="AppTabBar_Profile_Link"]', "href").strip("/")
+
+
+def my_handle(page):
+    dom.goto(page, "https://x.com/home")
+    for _ in range(20):
+        h = handle_on(page)
+        if h:
+            return h
+        page.wait_for_timeout(1000)
+    return None
 
 
 # ---------- 帖子 ----------
+# 12-13：X 换了新界面，页面结构都放在 dom.py
 
-TWEETS_JS = r"""
-() => [...document.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]')].map(art => {
-  const link = [...art.querySelectorAll('a[href*="/status/"]')].find(a => a.querySelector('time'));
-  const user = art.querySelector('[data-testid="User-Name"]');
-  const handleA = user && [...user.querySelectorAll('a[href^="/"]')].find(a => /^\/[A-Za-z0-9_]+$/.test(a.getAttribute('href')));
-  const ctx = art.querySelector('[data-testid="socialContext"]')?.innerText || '';
-  return {
-    url: link ? 'https://x.com' + link.getAttribute('href') : null,
-    handle: handleA ? handleA.getAttribute('href').slice(1) : null,
-    time: art.querySelector('time')?.getAttribute('datetime') || null,
-    text: art.querySelector('[data-testid="tweetText"]')?.innerText || '',
-    stats: art.querySelector('[role="group"]')?.getAttribute('aria-label') || '',
-    pinned: /置顶|Pinned/.test(ctx), repost: /转帖|reposted/i.test(ctx),
-    noted: /读者添加了.{0,20}背景信息|背景信息由使用 X 的人撰写|Readers added context|added context they thought people might want to know/i.test(art.innerText),
-  };
-}).filter(t => t.url && t.handle)
-"""
+from . import dom  # noqa: E402
 
-
-def _stats(s):
-    """'12 条回复、34 次转帖、567 个喜欢、…、9012 次观看' → dict（中英文界面都认）"""
-    out = {}
-    for key, names in {"replies": "回复|repl", "reposts": "转帖|repost", "likes": "喜欢|like", "views": "观看|view"}.items():
-        m = re.search(r"([\d,]+)\s*(?:条|次|个)?\s*(?:" + names + ")", s, re.I)
-        out[key] = int(m.group(1).replace(",", "")) if m else 0
-    return out
+_stats = dom.stats
 
 
 def scrape(page, url, scrolls=2):
     """打开时间线/搜索页，往下翻 scrolls 次，返回帖子列表"""
-    page.goto(url, wait_until="domcontentloaded")
-    try:
-        page.wait_for_selector('article[data-testid="tweet"]', timeout=20000)
-    except Exception:
+    if not dom.goto(page, url, dom.TWEET_SEL):
         return []
     got = {}
     for _ in range(scrolls + 1):
-        for t in page.evaluate(TWEETS_JS):
-            got[t["url"].split("?")[0]] = t
+        for t in dom.tweets(page):
+            got.setdefault(t["url"], t).update(t)
         page.mouse.wheel(0, 3000)
         page.wait_for_timeout(1500)
-    for u, t in got.items():
-        t["url"] = u
-        t.update(_stats(t.pop("stats")))
     return list(got.values())
 
 
@@ -176,83 +167,18 @@ def status_id(url):
 
 # ---------- 用户 ----------
 
-USERS_JS = r"""
-async (maxMs) => {
-  const acc = new Map();
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-  const grab = () => {
-    const col = document.querySelector('[data-testid="primaryColumn"]') || document;
-    col.querySelectorAll('[data-testid="UserCell"]').forEach(cell => {
-      const a = [...cell.querySelectorAll('a[href^="/"]')].find(x => /^\/[A-Za-z0-9_]+$/.test(x.getAttribute('href')));
-      if (!a) return;
-      const handle = a.getAttribute('href').slice(1);
-      acc.set(handle, {handle,
-        followsYou: !!cell.querySelector('[data-testid="userFollowIndicator"]'),
-        verified: !!cell.querySelector('[data-testid="icon-verified"]')});
-    });
-  };
-  let stale = 0, last = -1;
-  const t0 = Date.now();
-  while (Date.now() - t0 < maxMs && stale < 6) {
-    grab();
-    window.scrollBy(0, window.innerHeight * 0.9);
-    await sleep(1300);
-    if (acc.size === last) stale++; else { stale = 0; last = acc.size; }
-  }
-  grab();
-  return [...acc.values()];
-}
-"""
-
-
 def user_list(page, url, max_s=240):
-    """关注/粉丝列表页 → [{handle, followsYou, verified}]，一直翻到底（最多 max_s 秒）"""
-    page.goto(url, wait_until="domcontentloaded")
-    try:
-        page.wait_for_selector('[data-testid="UserCell"]', timeout=20000)
-    except Exception:
+    """关注/粉丝列表页 → [{handle, followsYou, verified, following}]，一直翻到底（最多 max_s 秒）"""
+    if not dom.goto(page, url, dom.CELL_SEL):
         return []
-    return page.evaluate(USERS_JS, max_s * 1000)
-
-
-PROFILE_JS = r"""
-(h) => {
-  const col = document.querySelector('[data-testid="primaryColumn"]');
-  if (!col) return null;
-  const txt = sel => (col.querySelector(sel)?.innerText || '').replace(/\s+/g, ' ');
-  const head = [...col.querySelectorAll('h2[role="heading"]')].map(e => e.parentElement?.innerText || '').join(' ');
-  const tweets = [...col.querySelectorAll('article[data-testid="tweet"]')].slice(0, 8).map(art => ({
-    pinned: /置顶|Pinned/.test(art.querySelector('[data-testid="socialContext"]')?.innerText || ''),
-    repost: /转帖|reposted/i.test(art.querySelector('[data-testid="socialContext"]')?.innerText || ''),
-    time: art.querySelector('time')?.getAttribute('datetime') || null,
-    text: art.querySelector('[data-testid="tweetText"]')?.innerText || '',
-  }));
-  return {
-    name: txt('[data-testid="UserName"]'),
-    verified: !!col.querySelector('[data-testid="UserName"] [data-testid="icon-verified"]'),
-    protected: !!col.querySelector('[data-testid="UserName"] [data-testid="icon-lock"]'),
-    followsYou: !!col.querySelector('[data-testid="userFollowIndicator"]'),
-    youFollow: !!col.querySelector('[data-testid="placementTracking"] [data-testid$="-unfollow"]'),
-    followers: txt(`a[href="/${h}/verified_followers"], a[href="/${h}/followers"]`),
-    following: txt(`a[href="/${h}/following"]`),
-    postsText: head,
-    bio: txt('[data-testid="UserDescription"]'),
-    joined: txt('[data-testid="UserJoinDate"]'),
-    tweets,
-  };
-}
-"""
+    return dom.user_list(page, max_s)
 
 
 def profile(page, handle):
     """打开主页，返回 dict（打不开返回 None）"""
-    page.goto(f"https://x.com/{handle}", wait_until="domcontentloaded")
-    try:
-        page.wait_for_selector('article[data-testid="tweet"], [data-testid="emptyState"]', timeout=15000)
-    except Exception:
-        pass
+    dom.goto(page, f"https://x.com/{handle}", dom.PROFILE_SEL, timeout=15000)
     page.wait_for_timeout(1500)
-    p = page.evaluate(PROFILE_JS, handle)
+    p = dom.profile(page, handle)
     if not p:
         return None
     m = re.search(r"([\d.,]+\s*[万亿KMB]?)\s*(帖子|posts)", p["postsText"], re.I)
