@@ -115,7 +115,7 @@ PROFILE_JS = "(h) => {" + _JS_LIB + r"""
     verified: VERIFIED(h1.parentElement) || VERIFIED(h1.parentElement && h1.parentElement.parentElement),
     protected: !!head.querySelector('[aria-label="受保护账号"], [aria-label="Protected account"], [aria-label*="私密"]'),
     followsYou: new RegExp('@' + h + '\\s*' + '""" + FOLLOWS_YOU + r"""', 'i').test(headText),
-    youFollow: btns.some(b => label(b) === ('取消关注 @' + lc) || label(b) === ('unfollow @' + lc)),
+    youFollow: btns.some(b => ['取消关注 @', 'unfollow @', '正在关注 @', 'following @'].some(p => label(b) === p + lc)),
     canFollow: btns.some(b => label(b) === ('关注 @' + lc) || label(b) === ('follow @' + lc)),
     hasSub: btns.some(b => /^(订阅|Subscribe|サブスクライブ|สมัครสมาชิก)$/i.test((b.innerText || '').trim())),
     followers: (link('/verified_followers') || link('/followers') || {}).innerText || '',
@@ -209,7 +209,10 @@ def follow_button(page, handle):
 
 
 def unfollow_button(page, handle):
-    return _exact(page, f"取消关注 @{handle}") or _exact(page, f"Unfollow @{handle}")
+    """普通账号：大按钮「取消关注 @某人」（上面写「正在关注」）。
+    开了订阅的账号（12-14）：大按钮是紫色「订阅」，取关在头部右上角的小图标按钮，aria-label 是「正在关注 @某人」、没有文字"""
+    return (_exact(page, f"取消关注 @{handle}") or _exact(page, f"Unfollow @{handle}")
+            or _exact(page, f"正在关注 @{handle}") or _exact(page, f"Following @{handle}"))
 
 
 def cell_follow_button(page, handle):
@@ -316,8 +319,9 @@ def type_and_send(page, text, media=None):
     page.keyboard.insert_text(text)
     page.wait_for_timeout(800)
     if media:   # 上传视频/图片：等发帖按钮可点（长视频上传要几分钟）
-        scope.locator('input[type="file"]').first.set_input_files(media)
-        name = Path(media).name
+        files = media if isinstance(media, (list, tuple)) else [media]   # 最多 4 张图，或 1 个视频
+        scope.locator('input[type="file"]').first.set_input_files(list(files))
+        name = Path(files[-1]).name
         calm = 0
         for _ in range(240):
             page.wait_for_timeout(5000)
