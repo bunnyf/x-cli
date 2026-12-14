@@ -29,7 +29,10 @@ const readArticle = art => {
   const wrap = art.closest('[role="article"][data-href]');
   let path = wrap ? wrap.getAttribute('data-href') : null;
   if (!path || !STATUS_RE.test(path)) {
-    path = [...art.querySelectorAll('a[href*="/status/"]')].map(a => a.getAttribute('href')).find(h => STATUS_RE.test(h)) || null;
+    // 详情页的主帖没有外层 data-href：用它自己的「查看帖子分析」链接定位（引用卡片里没有这个链接；
+    // 主帖的时间链接排在引用卡片下面，直接取第一个 /status/ 链接会拿到被引用的那条）
+    const an = [...art.querySelectorAll('a[href$="/analytics"]')].map(a => a.getAttribute('href').replace(/\/analytics$/, '')).find(h => STATUS_RE.test(h));
+    path = an || [...art.querySelectorAll('a[href*="/status/"]')].map(a => a.getAttribute('href')).find(h => STATUS_RE.test(h)) || null;
   }
   if (!path) return null;
   const [, handle, id] = path.match(STATUS_RE);
