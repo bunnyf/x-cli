@@ -73,7 +73,7 @@ CELLS_JS = "() => {" + _JS_LIB + r"""
       handle: h,
       verified: VERIFIED(cell),
       following: btn.some(l => /^(取消关注|Unfollow) @/i.test(l)),
-      canFollow: btn.some(l => /^(关注|Follow) @/i.test(l)),
+      canFollow: btn.some(l => /^(关注|回关|Follow|Follow back) @/i.test(l)),
       followsYou: lines.some(l => /^""" + FOLLOWS_YOU + r"""$/i.test(l)),
       bio: (cell.innerText || '').slice(0, 400),
     };
@@ -116,7 +116,7 @@ PROFILE_JS = "(h) => {" + _JS_LIB + r"""
     protected: !!head.querySelector('[aria-label="受保护账号"], [aria-label="Protected account"], [aria-label*="私密"]'),
     followsYou: new RegExp('@' + h + '\\s*' + '""" + FOLLOWS_YOU + r"""', 'i').test(headText),
     youFollow: btns.some(b => ['取消关注 @', 'unfollow @', '正在关注 @', 'following @'].some(p => label(b) === p + lc)),
-    canFollow: btns.some(b => label(b) === ('关注 @' + lc) || label(b) === ('follow @' + lc)),
+    canFollow: btns.some(b => ['关注 @', 'follow @', '回关 @', 'follow back @'].some(p => label(b) === p + lc)),
     hasSub: btns.some(b => /^(订阅|Subscribe|サブスクライブ|สมัครสมาชิก)$/i.test((b.innerText || '').trim())),
     followers: (link('/verified_followers') || link('/followers') || {}).innerText || '',
     following: (fl || {}).innerText || '',
@@ -205,7 +205,9 @@ def _exact(page, label, scope="main"):
 
 
 def follow_button(page, handle):
-    return _exact(page, f"关注 @{handle}") or _exact(page, f"Follow @{handle}")
+    """「关注 @某人」；对方已经关注了你时按钮是「回关 @某人」/「Follow back @某人」（12-14）"""
+    return (_exact(page, f"关注 @{handle}") or _exact(page, f"Follow @{handle}")
+            or _exact(page, f"回关 @{handle}") or _exact(page, f"Follow back @{handle}"))
 
 
 def unfollow_button(page, handle):
@@ -220,7 +222,7 @@ def cell_follow_button(page, handle):
     cell = page.locator(f'main li [role="link"][data-href="/{handle}"]').first
     if not cell.count():
         return None
-    for lab in (f"关注 @{handle}", f"Follow @{handle}"):
+    for lab in (f"关注 @{handle}", f"Follow @{handle}", f"回关 @{handle}", f"Follow back @{handle}"):
         b = cell.locator(f'button[aria-label="{lab}"]').first
         if b.count():
             return b
