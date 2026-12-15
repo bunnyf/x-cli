@@ -1,7 +1,7 @@
 """x-ls：只读查看账号数据。默认读本地数据（秒出、不开浏览器），--live 才去 X 上抓。
 
   x-ls stats [-l]                     粉丝/关注/差距、今天涨了多少；-l 按天明细
-  x-ls following [--not-back] [--older 48] [--source 粉丝圈]
+  x-ls following [--not-back] [--older 48] [--source 粉丝圈] [--verified|--unverified] [--handles]
   x-ls followers [--not-followed]
   x-ls posts [--today|--since 24] [--type reply] [--grep 关键词] [--sort views]
   x-ls drafts [--hours 12] [--all]    待发的评论草稿
@@ -12,7 +12,7 @@
 import argparse
 import json
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 from . import core
@@ -103,31 +103,54 @@ def cmd_following(a):
     if a.live:
         with core.browser() as (page, me):
             core.jsave("following_snapshot.json", core.user_list(page, f"https://x.com/{me}/following"))
+            core.jsave("following_snapshot_at.json", {"at": datetime.now().strftime("%m-%d %H:%M")})
     snap = jload("following_snapshot.json", [])
     if not snap:
         core.die("没有数据：加 --live 抓一次")
+    # 第一次在关注名单里看到某人的时间：手动关注的人没有 grow_log，用它算「关注了多久」
+    seen = jload("following_seen.json", {})
+    now = datetime.now(timezone.utc).isoformat(timespec="minutes")
+    changed = False
+    for u in snap:
+        if u["handle"].lower() not in seen:
+            seen[u["handle"].lower()] = now
+            changed = True
+    if changed:
+        core.jsave("following_seen.json", seen)
     grow = {k.lower(): v for k, v in jload("grow_log.json", {}).items()}
     rows = []
     for u in snap:
-        g = grow.get(u["handle"].lower(), {})
-        age = ago_h(g["followed_at"]) if g.get("followed_at") else None
+        h = u["handle"].lower()
+        g = grow.get(h, {})
+        since = g.get("followed_at") or seen.get(h)
+        age = ago_h(since) if since else None
         if a.not_back and u["followsYou"]:
             continue
         if a.back and not u["followsYou"]:
+            continue
+        if a.verified and not u.get("verified"):
+            continue
+        if a.unverified and u.get("verified"):
             continue
         if a.older and (age is None or age < a.older):
             continue
         if a.source and a.source not in g.get("source", ""):
             continue
-        rows.append(("@" + u["handle"], "✓" if u["followsYou"] else "·",
+        rows.append(("@" + u["handle"], "✓" if u.get("verified") else "", "✓" if u["followsYou"] else "·",
                      f"{age / 24:.1f}" if age is not None else "", g.get("source", "手动/未知"),
                      g.get("followers", "")))
-    rows.sort(key=lambda r: float(r[2]) if r[2] else 1e9)
-    back = sum(r[1] == "✓" for r in rows)
+    # 没回关的按「关注得最早」排在前面（最该处理的先看到）；其余按关注天数从近到远
+    rows.sort(key=lambda r: -(float(r[3]) if r[3] else 0) if a.not_back else (float(r[3]) if r[3] else 1e9))
+    if a.handles:
+        print("\n".join(r[0][1:] for r in limit(rows, a.n)))
+        return
+    back = sum(r[2] == "✓" for r in rows)
     if not a.json:
-        print(f"{len(rows)} 人，回关 {back}（{back / max(len(rows), 1):.0%}）")
-    emit(limit(rows, a.n), ["账号", "回关", "关注天数", "来源", "粉丝"], a.json, ["<", "<", ">", "<", ">"],
-         ["handle", "follows_you", "days", "source", "followers"])
+        tag = "没回关" if a.not_back else "人"
+        print(f"{len(rows)} {tag}" + ("" if a.not_back else f"，回关 {back}（{back / max(len(rows), 1):.0%}）")
+              + f"   名单抓于 {jload('following_snapshot_at.json', {}).get('at', '上次 --live')}")
+    emit(limit(rows, a.n), ["账号", "蓝V", "回关", "关注天数", "来源", "粉丝"], a.json, ["<", "<", "<", ">", "<", ">"],
+         ["handle", "verified", "follows_you", "days", "source", "followers"])
 
 
 def cmd_followers(a):
@@ -260,6 +283,9 @@ def main(argv=None):
     p.add_argument("--back", action="store_true", help="只看回关了的")
     p.add_argument("--older", type=float, help="关注超过 N 小时的")
     p.add_argument("--source", help="来源包含这个词（看 grow_log.json）")
+    p.add_argument("--verified", action="store_true", help="只看蓝V")
+    p.add_argument("--unverified", action="store_true", help="只看非蓝V")
+    p.add_argument("--handles", action="store_true", help="只输出账号名，一行一个（方便接别的命令）")
     p.set_defaults(fn=cmd_following)
 
     p = sub.add_parser("followers", parents=[common], help="我的粉丝")

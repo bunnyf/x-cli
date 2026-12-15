@@ -14,7 +14,7 @@
 |---|---|---|
 | `x-login` | 弹出 Chrome，你自己手动登录 X（工具不碰密码和验证码） | 是 |
 | `x-ls stats` | 粉丝、关注、差距，今天涨了多少，主动关注的回关率 | 否 |
-| `x-ls following` | 关注名单：谁回关了、关注了几天、来源；`--not-back --older 48` 找 48 小时没回关的 | `--live` 时 |
+| `x-ls following` | 关注名单：谁回关了、关注了几天、来源、是否蓝V；`--not-back --older 48` 找关注超过 48 小时还没回关的（最早关注的排前面），`--verified` / `--unverified` 只看蓝V / 非蓝V，`--handles` 只输出账号名 | `--live` 时 |
 | `x-ls followers` | 粉丝名单；`--not-followed` 看你没关注的 | `--live` 时 |
 | `x-ls posts` | 自己的帖子和评论数据：浏览、赞、回复、帖龄；支持 `--today --grep --sort views` | 否 |
 | `x-ls drafts` | 待发的评论草稿 | 否 |
