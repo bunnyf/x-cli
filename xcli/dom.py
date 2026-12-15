@@ -415,3 +415,54 @@ def delete_own(page, me, url, keep_engaged=False):
     if any(x["id"] == m.group(1) for x in tweets(page)):
         return "点了删除，但帖子还在"
     return "ok"
+
+
+# ---------- 帖子数据（12-15：X 把列表里的浏览数拿掉了，只在单帖页显示；分析页「内容」里有每条帖子的完整数据） ----------
+
+METRIC_KEYS = {"Impressions": "views", "Likes": "likes", "Replies": "replies", "Retweets": "reposts", "Engagements": "engagements",
+               "Follows": "follows", "ProfileVisits": "profile_visits", "DetailExpands": "expands", "Bookmark": "bookmarks",
+               "Share": "shares", "UrlClicks": "url_clicks", "MediaViews": "media_views", "VideoViews": "video_views"}
+
+
+def content_metrics(page, kind="posts", days=7):
+    """打开 x.com/i/account_analytics/content，读页面自己加载的 contentPageQuery。
+    kind = posts / replies。返回 {帖子 ID: {"time": ISO, "text": 正文, "views", "likes", "replies", "reposts", "follows", ...}}"""
+    import json as _json
+    from datetime import datetime as _dt, timezone as _tz
+    caps = []
+
+    def on_resp(r):
+        if "contentPageQuery" in r.url:
+            try:
+                caps.append(r.text())
+            except Exception:
+                pass
+    page.on("response", on_resp)
+    try:
+        goto(page, f"https://x.com/i/account_analytics/content?type={kind}&sort=date&dir=desc&days={days}")
+        for _ in range(20):
+            if caps:
+                break
+            page.wait_for_timeout(500)
+        page.wait_for_timeout(1500)
+    finally:
+        try:
+            page.remove_listener("response", on_resp)
+        except Exception:
+            pass
+    out = {}
+    for body in caps:
+        try:
+            tr = _json.loads(body)["data"]["viewer_v2"]["user_results"]["result"]["tweets_results"]
+        except Exception:
+            continue
+        for t in tr:
+            r = t.get("result") or {}
+            det = r.get("details") or {}
+            m = {METRIC_KEYS[x["metric_type"]]: x.get("metric_value") or 0
+                 for x in r.get("organic_metrics_total") or [] if x.get("metric_type") in METRIC_KEYS}
+            ms = det.get("created_at_ms")
+            out[t.get("rest_id") or r.get("rest_id")] = {
+                "time": _dt.fromtimestamp(ms / 1000, _tz.utc).isoformat() if ms else None,
+                "text": det.get("full_text") or "", **{k: m.get(k, 0) for k in METRIC_KEYS.values()}}
+    return out

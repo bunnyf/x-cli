@@ -8,7 +8,7 @@ import argparse
 import json
 from datetime import datetime, timezone
 
-from . import core
+from . import core, dom
 
 MIN_GAP_H = 1.5   # 同一条帖子两次快照至少隔这么久，否则覆盖最后一次
 
@@ -40,8 +40,11 @@ def merge(db, tweets, now, reply_urls, parents, days):
         else:   # 老版本 x-snap 建的记录补齐字段
             for key, v in (("cat", f"user:{rec.get('type', 'post')}"), ("draft", None), ("why", ""), ("target", None)):
                 rec.setdefault(key, v)
+        if t.get("views") is None:   # 没有可靠的浏览数就不记快照（12-15：列表页不再显示浏览数）
+            continue
         snap = {"at": now.astimezone().isoformat(timespec="minutes"), "age_h": age,
-                **{x: t[x] for x in ("views", "likes", "reposts", "replies")}}
+                **{x: t[x] for x in ("views", "likes", "reposts", "replies")},
+                **{x: t[x] for x in ("follows", "profile_visits") if t.get(x) is not None}}
         if rec["snaps"] and age - rec["snaps"][-1]["age_h"] < MIN_GAP_H:
             rec["snaps"][-1] = snap
         else:
@@ -61,6 +64,13 @@ def main(argv=None):
                  if t["handle"].lower() == me.lower() and not t["repost"]]
         raw = core.scrape(page, f"https://x.com/{me}/with_replies", scrolls=a.scrolls)
         acc = {"at": now.astimezone().isoformat(timespec="minutes"), **counts(page, me)}
+        # 12-15：X 把列表里的浏览数拿掉了，改从分析页「内容」读每条帖子的数据
+        metrics = {}
+        for kind in ("posts", "replies"):
+            try:
+                metrics.update(dom.content_metrics(page, kind, a.days if a.days <= 7 else 7))
+            except Exception as e:
+                core.log(f"读分析页逐帖数据失败（{kind}）：{e}")
     post_urls = {t["url"] for t in posts}
     parents, prev = {}, None
     for t in raw:   # 回复页里，自己的回复前面紧挨着的别人的帖子 = 被回复的原帖
@@ -71,7 +81,17 @@ def main(argv=None):
     oldest = min((t["time"] for t in posts if t.get("time")), default="9")
     reply_urls = {t["url"] for t in mine
                   if t["url"] in parents or (t["url"] not in post_urls and (t.get("time") or "") >= oldest)}
-    n_new = merge(db, posts + mine, now, reply_urls, parents, a.days)
+    seen = set()
+    for t in posts + mine:
+        k = core.status_id(t["url"]); seen.add(k)
+        if k in metrics:
+            t.update({x: metrics[k][x] for x in ("views", "likes", "replies", "reposts", "follows", "profile_visits")})
+        else:
+            t["views"] = None
+    extra = [{"url": db[k]["url"], "time": db[k]["time"], "text": db[k].get("text") or v["text"], "handle": me, "repost": False,
+              **{x: v[x] for x in ("views", "likes", "replies", "reposts", "follows", "profile_visits")}}
+             for k, v in metrics.items() if k in db and k not in seen]
+    n_new = merge(db, posts + mine + extra, now, reply_urls, parents, a.days)
     core.jsave("posts_stats.json", db)
     if acc.get("followers") is not None:   # 主页没加载出来（X 偶尔限流）时不记空行，免得后面的统计读到没有粉丝数的记录
         with core.path("account_log.jsonl").open("a") as f:
