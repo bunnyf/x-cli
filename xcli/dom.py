@@ -464,5 +464,36 @@ def content_metrics(page, kind="posts", days=7):
             ms = det.get("created_at_ms")
             out[t.get("rest_id") or r.get("rest_id")] = {
                 "time": _dt.fromtimestamp(ms / 1000, _tz.utc).isoformat() if ms else None,
-                "text": det.get("full_text") or "", **{k: m.get(k, 0) for k in METRIC_KEYS.values()}}
+                "text": det.get("full_text") or "",
+                "reply_to": (r.get("reply_to_results") or {}).get("rest_id"),   # 有值 = 评论（含自回复）
+                **{k: m.get(k, 0) for k in METRIC_KEYS.values()}}
     return out
+
+
+def post_stats(page, url):
+    """12-16：分析页的逐帖数据要晚大半天（当天上午以后的帖子还没有），新帖从详情页读：
+    详情页上这条帖子的 [role=group] 带「N 次观看」。返回 {views, likes, replies, reposts}；没读到返回 None"""
+    sid = url.rstrip("/").rsplit("/", 1)[-1]
+    if not goto(page, url, TWEET_SEL):
+        return None
+    page.wait_for_timeout(2000)
+    for t in tweets(page):
+        if (t.get("url") or "").rstrip("/").endswith("/" + sid):
+            return {k: t[k] for k in ("views", "likes", "replies", "reposts")} if t.get("views") else None
+    return None
+
+
+def fill_fresh(page, items, limit=40, log=None):
+    """items 里 views 为空的（分析页还没出数据的新帖），逐条去详情页读；按传进来的顺序，最多 limit 条。返回读到的条数"""
+    n = 0
+    for t in [t for t in items if t.get("views") is None][:limit]:
+        try:
+            s = post_stats(page, t["url"])
+        except Exception as e:
+            s = None
+            if log:
+                log(f"读详情页浏览数失败 {t['url']}：{str(e).splitlines()[0]}")
+        if s:
+            t.update(s)
+            n += 1
+    return n

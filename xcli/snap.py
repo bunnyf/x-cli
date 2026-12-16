@@ -56,6 +56,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="x-snap", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--days", type=float, default=7, help="只跟踪 N 天内的帖子")
     ap.add_argument("--scrolls", type=int, default=10, help="回复页往下翻几屏")
+    ap.add_argument("--fresh", type=int, default=40, help="分析页还没数据的新帖，最多去详情页读几条（0 = 不读）")
     a = ap.parse_args(argv)
     now = datetime.now(timezone.utc)
     db = core.jload("posts_stats.json", {})
@@ -71,26 +72,48 @@ def main(argv=None):
                 metrics.update(dom.content_metrics(page, kind, a.days if a.days <= 7 else 7))
             except Exception as e:
                 core.log(f"读分析页逐帖数据失败（{kind}）：{e}")
-    post_urls = {t["url"] for t in posts}
-    parents, prev = {}, None
-    for t in raw:   # 回复页里，自己的回复前面紧挨着的别人的帖子 = 被回复的原帖
-        if t["handle"].lower() == me.lower() and prev and prev["handle"].lower() != me.lower():
-            parents[t["url"]] = prev
-        prev = t
-    mine = [t for t in raw if t["handle"].lower() == me.lower() and not t["repost"]]
-    oldest = min((t["time"] for t in posts if t.get("time")), default="9")
-    reply_urls = {t["url"] for t in mine
-                  if t["url"] in parents or (t["url"] not in post_urls and (t.get("time") or "") >= oldest)}
-    seen = set()
-    for t in posts + mine:
-        k = core.status_id(t["url"]); seen.add(k)
-        if k in metrics:
-            t.update({x: metrics[k][x] for x in ("views", "likes", "replies", "reposts", "follows", "profile_visits")})
-        else:
-            t["views"] = None
-    extra = [{"url": db[k]["url"], "time": db[k]["time"], "text": db[k].get("text") or v["text"], "handle": me, "repost": False,
-              **{x: v[x] for x in ("views", "likes", "replies", "reposts", "follows", "profile_visits")}}
-             for k, v in metrics.items() if k in db and k not in seen]
+        post_urls = {t["url"] for t in posts}
+        parents, prev = {}, None
+        for t in raw:   # 回复页里，自己的回复前面紧挨着的别人的帖子 = 被回复的原帖
+            if t["handle"].lower() == me.lower() and prev and prev["handle"].lower() != me.lower():
+                parents[t["url"]] = prev
+            prev = t
+        mine = [t for t in raw if t["handle"].lower() == me.lower() and not t["repost"]]
+        oldest = min((t["time"] for t in posts if t.get("time")), default="9")
+        reply_urls = {t["url"] for t in mine
+                      if t["url"] in parents or (t["url"] not in post_urls and (t.get("time") or "") >= oldest)}
+        seen = set()
+        for t in posts + mine:
+            k = core.status_id(t["url"]); seen.add(k)
+            if k in metrics:
+                t.update({x: metrics[k][x] for x in ("views", "likes", "replies", "reposts", "follows", "profile_visits")})
+            else:
+                t["views"] = None
+        # 12-16：分析页里有、库里还没有的帖子也收进来（一天发 100+ 条，主页翻几屏翻不全）；有 reply_to 的是评论
+        extra = []
+        for k, v in metrics.items():
+            if k in seen:
+                continue
+            url = db[k]["url"] if k in db else f"https://x.com/{me}/status/{k}"
+            if v.get("reply_to"):
+                reply_urls.add(url)
+            extra.append({"url": url, "time": (db.get(k) or {}).get("time") or v["time"], "text": (db.get(k) or {}).get("text") or v["text"],
+                          "handle": me, "repost": False,
+                          **{x: v[x] for x in ("views", "likes", "replies", "reposts", "follows", "profile_visits")}})
+        # 12-16：分析页要晚大半天才有数据；36 小时内还没数据的新帖去详情页读（主页帖优先，最多 --fresh 条）
+        #        这次主页没翻到、库里已有的新帖也算（数据还停在几小时前）
+        stale = [{"url": r["url"], "time": r["time"], "text": r.get("text") or "", "handle": me, "repost": False, "views": None}
+                 for k, r in db.items() if k not in seen and k not in metrics and r.get("time") and core.ago_h(r["time"]) < 36]
+        for t in stale:
+            if db[core.status_id(t["url"])].get("type") == "reply":
+                reply_urls.add(t["url"])
+        cand = [t for t in posts + mine + stale if t.get("views") is None and t.get("time") and core.ago_h(t["time"]) < 36]
+        def last_at(t):   # 库里最后一次快照的时间；从没记过的排最前
+            sn = (db.get(core.status_id(t["url"])) or {}).get("snaps") or []
+            return sn[-1]["at"] if sn else ""
+        cand.sort(key=lambda t: (t["url"] in reply_urls, last_at(t)))   # 主页帖优先，再按「最久没更新」
+        n_fresh = dom.fill_fresh(page, cand, a.fresh, core.log) if a.fresh else 0
+        extra += [t for t in stale if t.get("views") is not None]
     n_new = merge(db, posts + mine + extra, now, reply_urls, parents, a.days)
     core.jsave("posts_stats.json", db)
     if acc.get("followers") is not None:   # 主页没加载出来（X 偶尔限流）时不记空行，免得后面的统计读到没有粉丝数的记录
@@ -98,7 +121,7 @@ def main(argv=None):
             f.write(json.dumps(acc, ensure_ascii=False) + "\n")
     else:
         print("警告：这次没读到粉丝数（主页没加载出来），没有写 account_log")
-    print(f"帖子/评论 {len(posts) + len(mine)} 条（新 {n_new}）  粉丝 {acc.get('followers')}  关注 {acc.get('following')}")
+    print(f"帖子/评论 {len(posts) + len(mine)} 条（新 {n_new}，分析页补 {len(extra)}，详情页读新帖 {n_fresh}）  粉丝 {acc.get('followers')}  关注 {acc.get('following')}")
 
 
 if __name__ == "__main__":
