@@ -40,6 +40,13 @@ def merge(db, tweets, now, reply_urls, parents, days):
         else:   # 老版本 x-snap 建的记录补齐字段
             for key, v in (("cat", f"user:{rec.get('type', 'post')}"), ("draft", None), ("why", ""), ("target", None)):
                 rec.setdefault(key, v)
+        # 12-17：引用了哪条、语言、时间线上能看到的社群附注也记下（入库后不用再上网翻）
+        if t.get("quoted"):
+            rec["quoted"] = t["quoted"]
+        if t.get("lang"):
+            rec["lang"] = t["lang"]
+        if t.get("noted") and not rec.get("quoted_noted"):
+            rec["quoted_noted"], rec["note"] = now.astimezone().isoformat(timespec="minutes"), (t.get("note") or "")[:500]
         if t.get("views") is None:   # 没有可靠的浏览数就不记快照（12-15：列表页不再显示浏览数）
             continue
         snap = {"at": now.astimezone().isoformat(timespec="minutes"), "age_h": age,
